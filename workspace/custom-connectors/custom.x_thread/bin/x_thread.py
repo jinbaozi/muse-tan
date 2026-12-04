@@ -790,7 +790,12 @@ def build(start_id: str) -> Thread:
             cands = candidates_in(html, known, newest)
             if cands:
                 break
-            dlog(f"thin page for {newest} len={len(html)} attempt={attempt}")
+            if html:
+                # Cached HTML cannot change between attempts. For the thin-page
+                # specimen, fresh fetches at +5 s and +15 s also found no candidates.
+                dlog(f"thin page for {newest} len={len(html)} attempt={attempt}, settling")
+                break
+            dlog(f"empty page for {newest} attempt={attempt}")
             time.sleep(1.5 * (attempt + 1))
         if not cands:
             break
