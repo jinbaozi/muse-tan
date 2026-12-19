@@ -10,7 +10,7 @@
 python3 ~/workspace/custom-connectors/custom.x_thread/bin/x_thread.py "<url>"
 ```
 
-- Use `--mode post` only when the user wants the single post and speed matters more than completeness. Say that long-form text may be truncated in that mode.
+- Use `--mode post` only when the user wants the single post and speed matters more than completeness. It returns the single post with note/article full text, without the thread or replies.
 
 - When a post's substance may live in its images — screenshots of documents, settings, or chat logs are the common case — add `--media`. If a saved small copy is not legible, fetch the `medium_url` from the `--json` output for a larger copy. Videos and GIFs are not supported.
 
