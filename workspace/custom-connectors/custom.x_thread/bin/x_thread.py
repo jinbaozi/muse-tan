@@ -109,6 +109,7 @@ DETAIL_RELAY_FLAGS = [
 PARENT_CAP = 500
 DETAIL_CALL_CAP = 16
 ARTICLE_CALL_CAP = 8
+QUOTE_REFETCH_CAP = 30
 QUERY_REFRESH_CHUNK_CAP = 40
 REFRESH_COOLDOWN_S = 60.0
 
@@ -207,12 +208,22 @@ def _is_direct_error(e) -> bool:
     return DIRECT_NETWORK and isinstance(e, _directnet().DirectError)
 
 
+class ResponseTooLarge(Exception):
+    """A response body exceeded the client's size cap. Not retried:
+    re-asking would just download the same oversize body again."""
+
+
+class ProxyConfigError(Exception):
+    """The configured proxy cannot be used as configured. Not retried."""
+
+
 class KeepAliveHTTPS:
     """One reusable HTTPS connection to a single host, proxy-aware."""
 
-    def __init__(self, host: str, timeout: float):
+    def __init__(self, host: str, timeout: float, max_bytes: int):
         self.host = host
         self.timeout = timeout
+        self.max_bytes = max_bytes
         self.conn = None
 
     def _open(self):
@@ -228,6 +239,14 @@ class KeepAliveHTTPS:
             proxy = proxies.get("https") or proxies.get("http")
         if proxy:
             pu = urlparse(proxy if "://" in proxy else f"http://{proxy}")
+            if pu.scheme != "http":
+                # An https:// (or other-scheme) proxy would silently be
+                # spoken to in plaintext CONNECT, Proxy-Authorization
+                # included. Fail closed instead.
+                raise ProxyConfigError(
+                    f"proxy scheme {pu.scheme!r} is not supported; "
+                    "only http:// proxies can be used for CONNECT"
+                )
             conn = http.client.HTTPSConnection(
                 pu.hostname, pu.port or 80, timeout=self.timeout
             )
@@ -282,6 +301,25 @@ class KeepAliveHTTPS:
                 path += "?" + lu.query
         return status, resp_headers, resp_body
 
+    def _read_capped(self, res) -> bytes:
+        """Read a response body up to this client's cap. On overflow
+        the connection is discarded (the unread remainder would poison
+        keep-alive reuse) and ResponseTooLarge is raised."""
+        chunks = []
+        total = 0
+        while True:
+            chunk = res.read(min(65536, self.max_bytes + 1 - total))
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > self.max_bytes:
+                self.close()
+                raise ResponseTooLarge(
+                    f"response from {self.host} exceeded "
+                    f"{self.max_bytes} byte cap"
+                )
+
     def _once(self, method: str, path: str, headers: dict, body):
         for attempt in range(2):
             try:
@@ -289,11 +327,14 @@ class KeepAliveHTTPS:
                     self._open()
                 self.conn.request(method, path, body=body, headers=headers)
                 res = self.conn.getresponse()
-                data = res.read()
+                data = self._read_capped(res)
                 out = (res.status, res.headers, data)
                 if res.will_close:
                     self.close()
                 return out
+            except (ResponseTooLarge, ProxyConfigError):
+                self.close()
+                raise
             except Exception:
                 self.close()
                 if attempt == 1:
@@ -301,16 +342,20 @@ class KeepAliveHTTPS:
         raise RuntimeError("unreachable")
 
 
-X_CLIENT = KeepAliveHTTPS("x.com", 20)
-GUEST_CLIENT = KeepAliveHTTPS("api.twitter.com", 60)
-CHUNK_CLIENT = KeepAliveHTTPS("abs.twimg.com", 20)
-MEDIA_CLIENT = KeepAliveHTTPS("pbs.twimg.com", 60)
+MEDIA_MAX_BYTES = 20 * 1024 * 1024
+
+# Response size caps, enforced while reading (see _read_capped): a
+# pathological or hostile response cannot OOM the process. JS chunks
+# are the largest legitimate bodies; media matches MEDIA_MAX_BYTES.
+X_CLIENT = KeepAliveHTTPS("x.com", 20, 16 * 1024 * 1024)
+GUEST_CLIENT = KeepAliveHTTPS("api.twitter.com", 60, 16 * 1024 * 1024)
+CHUNK_CLIENT = KeepAliveHTTPS("abs.twimg.com", 20, 32 * 1024 * 1024)
+MEDIA_CLIENT = KeepAliveHTTPS("pbs.twimg.com", 60, MEDIA_MAX_BYTES)
 
 MEDIA_ENABLED = False
 MEDIA_DIR = os.path.expanduser("~/workspace/x-thread-media")
 MEDIA_VARIANT = "small"
 MEDIA_MAX_FILES = 20
-MEDIA_MAX_BYTES = 20 * 1024 * 1024
 
 
 # --- GraphQL transport -------------------------------------------------------
@@ -572,6 +617,16 @@ def _int(v):
     return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+def _valid_id(v):
+    """A payload-supplied post ID, or None. ASCII digits only:
+    [0-9], not \\d or str.isdigit(), both of which accept Unicode
+    digits. IDs end up in request paths and filesystem paths, so
+    anything else (../ included) is rejected at the shaping boundary."""
+    if isinstance(v, str) and re.fullmatch(r"[0-9]+", v):
+        return v
+    return None
+
+
 def decode_entities(text: str) -> str:
     # GraphQL full_text carries HTML entities (&gt; and friends) where
     # the syndication payload mostly did not need decoding. html.unescape
@@ -686,7 +741,7 @@ def _article_info(obj: dict):
     if not art:
         return None
     info = {
-        "id": _str(art.get("rest_id")) or _str(results.get("id")),
+        "id": _valid_id(art.get("rest_id")) or _valid_id(results.get("id")),
         "title": _str(art.get("title")) or "",
         "preview": _str(art.get("preview_text")),
         "text": _str(art.get("plain_text")),
@@ -700,7 +755,7 @@ def _quote_of(obj: dict):
     wrap = _obj(obj.get("quoted_tweet_results"))
     if not wrap:
         return None
-    wrapper_id = _str(wrap.get("rest_id"))
+    wrapper_id = _valid_id(wrap.get("rest_id"))
     res = wrap.get("result")
     if not res:
         if wrapper_id:
@@ -763,7 +818,7 @@ def _tweet_from_obj(obj: dict, id_hint, visibility) -> dict:
     article = _article_info(obj)
     quote = _quote_of(obj)
     return {
-        "id": _str(obj.get("rest_id")) or id_hint or "",
+        "id": _valid_id(obj.get("rest_id")) or _valid_id(id_hint) or "",
         "author": _screen_name(obj),
         "created_at": _created_at(details),
         "favorite_count": _int(counts.get("favorite_count")),
@@ -775,8 +830,8 @@ def _tweet_from_obj(obj: dict, id_hint, visibility) -> dict:
         "article_preview": article["preview"] if article else None,
         "article": article,
         "full_text": full_text,
-        "parent": _str(_obj(obj.get("reply_to_results")).get("rest_id"))
-        or _str(_obj(obj.get("legacy")).get("in_reply_to_status_id_str")),
+        "parent": _valid_id(_obj(obj.get("reply_to_results")).get("rest_id"))
+        or _valid_id(_obj(obj.get("legacy")).get("in_reply_to_status_id_str")),
         "quotes": [quote] if quote else [],
         "links": links,
         "media": media,
@@ -793,7 +848,7 @@ def parse_result(result, id_hint=None):
     reaches the --json error object)."""
     if not isinstance(result, dict):
         failure = _failure("reason_unknown", "reason unknown")
-        failure["id"] = id_hint
+        failure["id"] = _valid_id(id_hint)
         return "unavailable", failure
     obj = result
     visibility = None
@@ -817,17 +872,17 @@ def parse_result(result, id_hint=None):
             ("reason_unknown", obj.get("unavailable_reason") or "reason unknown"),
         )
         failure = _failure(kind, detail)
-        failure["id"] = _str(obj.get("rest_id")) or id_hint
+        failure["id"] = _valid_id(obj.get("rest_id")) or _valid_id(id_hint)
         return "unavailable", failure
     if typename == "TweetTombstone":
         failure = _tombstone_failure(obj)
-        failure["id"] = _str(obj.get("rest_id")) or id_hint
+        failure["id"] = _valid_id(obj.get("rest_id")) or _valid_id(id_hint)
         return "unavailable", failure
     if typename and typename != "Tweet" and not (
         obj.get("details") or obj.get("core") or obj.get("legacy")
     ):
         failure = _failure("reason_unknown", "reason unknown")
-        failure["id"] = _str(obj.get("rest_id")) or id_hint
+        failure["id"] = _valid_id(obj.get("rest_id")) or _valid_id(id_hint)
         return "unavailable", failure
     return "tweet", _tweet_from_obj(obj, id_hint, visibility)
 
@@ -838,7 +893,7 @@ def parse_rid(data: dict, id_hint=None):
         failure = _failure("reason_unknown", "reason unknown")
         failure["id"] = id_hint
         return "unavailable", failure
-    pid = _str(container.get("rest_id")) or id_hint
+    pid = _valid_id(container.get("rest_id")) or _valid_id(id_hint)
     if not container.get("result"):
         # Deleted and nonexistent posts land here in the same shape;
         # the payload does not distinguish them.
@@ -851,7 +906,7 @@ def parse_rid(data: dict, id_hint=None):
 def _id_hint_from_entry(entry_id):
     if not isinstance(entry_id, str):
         return None
-    m = re.search(r"tweet-(\d+)$", entry_id) or re.search(r"(\d{15,})$", entry_id)
+    m = re.search(r"tweet-([0-9]+)$", entry_id) or re.search(r"([0-9]{15,})$", entry_id)
     return m.group(1) if m else None
 
 
@@ -864,7 +919,7 @@ def parse_detail(data: dict):
         return focal, entries
     container = _obj(payload.get("tweet_result_by_rest_id"))
     if container:
-        pid = _str(container.get("rest_id"))
+        pid = _valid_id(container.get("rest_id"))
         if container.get("result"):
             focal = parse_result(container["result"], pid)
         else:
@@ -907,11 +962,16 @@ def parse_detail(data: dict):
 
 
 def expand_links(text: str, links: list) -> str:
-    out = text
-    for link in sorted(links, key=lambda l: -len(l["tco"])):
-        if link["tco"] in out:
-            out = out.replace(link["tco"], link["url"])
-    return out
+    if not links:
+        return text
+    # Single pass: cascading str.replace would re-replace a t.co
+    # string that appears inside an already-expanded URL. Longest
+    # t.co first in the alternation so overlapping keys match whole.
+    by_tco = {l["tco"]: l["url"] for l in links}
+    pattern = re.compile(
+        "|".join(re.escape(t) for t in sorted(by_tco, key=len, reverse=True))
+    )
+    return pattern.sub(lambda m: by_tco[m.group(0)], text)
 
 
 # --- article full text -------------------------------------------------------
@@ -1282,9 +1342,19 @@ def build(start_id: str) -> Thread:
         for q in p["quotes"]:
             add_quote(q, p["id"])
     i = 0
+    refetched = 0
     while i < len(quoted):
         entry = quoted[i]
         i += 1
+        if refetched >= QUOTE_REFETCH_CAP:
+            # Beyond the cap quotes keep their embedded text; nested
+            # quotes past this point are not discovered either.
+            add_note(
+                f"quote refetch stopped at limit {QUOTE_REFETCH_CAP}; "
+                "remaining quotes keep embedded text"
+            )
+            break
+        refetched += 1
         kind, value = get_tweet(entry["id"])
         if kind == "unavailable":
             if not entry.get("unavailable"):
@@ -1361,7 +1431,10 @@ def _media_path(post_id: str, index: int, url: str) -> str:
     ext = os.path.splitext(urlparse(url).path)[1].lower()
     if ext not in (".jpg", ".jpeg", ".png", ".webp"):
         ext = ".jpg"
-    return os.path.join(MEDIA_DIR, post_id, f"{index}-{MEDIA_VARIANT}{ext}")
+    # post_id comes from the payload; only an ASCII-digit ID may name
+    # the directory, so the path cannot escape MEDIA_DIR.
+    safe_id = _valid_id(post_id) or "unknown"
+    return os.path.join(MEDIA_DIR, safe_id, f"{index}-{MEDIA_VARIANT}{ext}")
 
 
 def _fav_suffix(p: dict) -> str:
@@ -1397,6 +1470,11 @@ def fetch_media(posts) -> list:
                         req,
                         headers={"user-agent": USER_AGENT, "accept": "image/*,*/*"},
                     )
+                except ResponseTooLarge:
+                    # Oversize degrades to a note in both modes, like
+                    # the post-read size check below did before.
+                    failed += 1
+                    continue
                 except Exception as e:
                     if DIRECT_NETWORK:
                         raise _directnet().DirectError(
