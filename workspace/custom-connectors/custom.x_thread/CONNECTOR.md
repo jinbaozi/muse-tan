@@ -104,7 +104,7 @@ $ python3 bin/x_thread.py https://x.com/shibanyan_1/status/2082663972772479395 -
 - Direct UDP/53 is refused inside the cell (EPERM); that is why resolution is DoH over TCP, not plain DNS.
 - The mode requires the platform's direct-network access permission for "other TCP connections".
 - Paired observation, recorded as-is: on 2026-11-07, a fetch of research.meta.ai on the default path answered HTTP 403. On 2026-11-11, the same article fetched directly (name resolved over DoH, TLS straight to the origin) answered 200, 200161 bytes, certificate CN `*.meta.ai` issued by DigiCert Inc.
-- Not recommended by default: the mode steps outside the network path the platform provides. Whether to use it is the user's call.
+- What the mode steps outside of, and what it does not: the default path runs through the platform's forward proxy, which terminates TLS at the gateway (the "Hatch Sandbox Egress CA" certificate above). That content-inspection point — the SWG in Meta's published description of Muse's safety architecture — is what direct mode leaves behind. The permission gate is not left behind: measured on 2026-12-10, a direct TLS connection still raised the platform's approval card for the destination host, so whether a connection may happen stays gated the same way on both paths. Whether to use the mode is the user's call.
 
 ### About `bin/zone.hosts`
 
