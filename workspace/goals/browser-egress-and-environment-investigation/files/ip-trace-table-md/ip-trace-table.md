@@ -8,7 +8,7 @@ Muse のネットワーク出口は一つではなく、機能と実行文脈で
 
 中心的な発見は、レジデンシャル出口（Cloud browser の Environment 2）が使えるのは対話チャットだけだという点です。バックグラウンド処理とスケジュール実行には切り替え先自体がなく、指定してもデータセンター出口になります。
 
-対話文脈では Environment 1 が Cloudflare のみのデータセンター出口、Environment 2 がセッションごとに変わるレジデンシャルプロキシで、実測51回で日本のコンシューマ ISP 12社が現れ、IPv6 の一部（48ペア中19件）がフレッツ IPoE のアドレス空間に実在することを照合で確認しました。In-app browser on iPhone の出口は端末の回線そのものです。Environment 2 の提供元は、browser-broker バイナリの文字列が名指しする Oxylabs で、独立の実装調査の報告とも一致します。In-app browser on iPhone と Environment 2 の TCP MSS には、TCP Timestamp の分にあたる 12 バイトの差があり、Muse App が出口ノードにされている可能性は極めて低いと分かります。
+対話文脈では Environment 1 が Cloudflare のみのデータセンター出口、Environment 2 がセッションごとに変わるレジデンシャルプロキシで、実測51回で日本のコンシューマ ISP 12社が現れ、IPv6 の一部（48ペア中19件）がフレッツ IPoE のアドレス空間に実在することを照合で確認しました。In-app browser on iPhone と Chrome extension on Windows の出口は、端末の回線そのものです。Environment 2 の提供元は、browser-broker バイナリの文字列が名指しする Oxylabs で、独立の実装調査の報告とも一致します。In-app browser on iPhone と Environment 2 の TCP MSS には、TCP Timestamp の分にあたる 12 バイトの差があり、Muse App が出口ノードにされている可能性は極めて低いと分かります。
 
 ## 結論
 
@@ -18,7 +18,7 @@ Muse のネットワーク出口は一つではなく、機能と実行文脈で
 
 バックグラウンド処理のブラウザは VM の汎用出口に出て、実測10件ではすべて AS394192 Fastly で、IPv4 シングルスタックでした。スケジュール実行のブラウザは、Environment 1・2 共に AS13335 Cloudflare, Inc. から出ます。Environment 2 を指定しても出口は上書きできず、データセンター出口のままでした。レジデンシャル出口に必要な送信元 VM の帰属が、対話以外の文脈では得られないためです。エージェントがブラウザと環境を選べるのは対話の中だけであり、タスクがどの文脈で実行されるかは、エージェントの側では決められません。
 
-対話チャットでは、サイト（ドメイン）ごとにブラウザ環境ごとの成功率が提示されます。その成功率を基にすれば、どの環境で開くかは、Muse が自律的に判断することも、判断をユーザーに仰ぐこともできます。出口を一律にどれかへ固定する理由はありません。環境は優先度順に、In-app browser on iPhone、Cloud browser の Environment 1、Environment 2 です。
+対話チャットでは、サイト（ドメイン）ごとにブラウザ環境ごとの成功率が提示されます。その成功率を基にすれば、どの環境で開くかは、Muse が自律的に判断することも、判断をユーザーに仰ぐこともできます。優先度は、端末の回線から出る二つの経路（In-app browser on iPhone と Chrome extension on Windows）が先で、次いで Cloud browser の Environment 1、Environment 2 です。
 
 In-app browser on iPhone の出口は、端末が接続する回線そのものです。少なくとも Muse App 19.0.0 では、ユーザーが前面で始めた処理をアプリを離れた後も続けるための宣言（BGContinuedProcessingTask 系の識別子 `com.facebook.hatch.continued.processing`）がアプリパッケージに加わっており、私たちの環境では通知センターにその継続処理の進捗表示が現れました。ユーザーが最初にアプリを開いてさえいれば、その後のブラウジングはこの継続処理として進みます。Environment 1 は、シェルや fetch と違い、Cloudflare のみのデータセンター出口で、IPv4 は 104.29.192.0/20 の範囲で変わり、IPv6 は 2606:54c1:1:197::/64 でホスト部が入れ替わります。Environment 2 はレジデンシャルプロキシで、セッションごとに出口が変わります。実測51回で IPv4 の ASN は日本のコンシューマ ISP を中心に12社でした。IPv4 と IPv6 は独立に引かれており、ASN の一致は48ペア中24件です。IPv6 の一部はフレッツ IPoE のアドレス空間に実在しました。IPv4 と IPv6 が独立に引かれていることと、フレッツ IPoE のアドレス空間への実在は、Environment 2 が名の通りのレジデンシャルプロキシで、プールがコンシューマ ISP の加入者回線で構成されていることの裏付けです。
 
@@ -142,6 +142,8 @@ No tasks on this site yet.
 対話チャットから
 ├─ browser: "device"（iPhone アプリ内ブラウザ）
 │    → broker: user / route: node / egress_profile: （記録なし）
+├─ browser: "device"（Chrome extension on Windows）
+│    → broker: user / route: （未確認）/ egress_profile: （記録なし）
 ├─ browser: "cloud", environment: "Environment 1"
 │    → broker: user / route: vmvm / egress_profile: default
 └─ browser: "cloud", environment: "Environment 2"
@@ -274,11 +276,12 @@ TCP MSS:
 
 #### iPhone アプリ内ブラウザ（node、broker: user）
 
-取得: 2026年11月
+取得: 2026年11月（TCP MSS は bgp.tools、2026年12月）
 
-| IPv4 | IPv4 org | IPv6 | IPv6 org | フレッツIPoE |
-| --- | --- | --- | --- | --- |
-| — | — | 2400:4050:0000:0000:0000:0000:0000:0000 | AS4713 NTT DOCOMO BUSINESS,Inc. | 2400:4050::/30（東1416） |
+| 回線 | IPv4 | IPv4 org | IPv6 | IPv6 org | フレッツIPoE | IPv4 TCP MSS | IPv6 TCP MSS |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 自宅回線 | — | — | 2400:4050:0000:0000:0000:0000:0000:0000 | AS4713 NTT DOCOMO BUSINESS,Inc. | 2400:4050::/30（東1416） | 1408バイト | 1428バイト |
+| セルラー | — | AS17676 SoftBank Corp. | — | AS17676 SoftBank Corp. | — | 1346バイト | 1326バイト |
 
 注: WARP を経由せず（warp off、gateway off）、iPhone が接続する回線の IPv6 がそのまま出口になっていました。IPv6 は、属する /30 prefix のアドレスに伏せてあります。IPv4 は未測定（hagen でも IPv6 で接続されたのは、自宅 DNS の都合によるものです）。付随項目は colo NRT、http/3（www）／http/2（hagen）、TLSv1.3、rbi off です。
 
@@ -287,17 +290,26 @@ User-Agent:
 | User-Agent | `Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1`（再取得した全文。初期の部分記録とも一致） |
 | --- | --- |
 
-TCP MSS:
+注: 素の Safari で引き直した値も同じで、ブラウザによる差はありませんでした。セルラーの MSS は取得日によって異なり、別の取得では IPv4 1398／IPv6 1378バイトでした。
 
-| 取得 | IPv4 TCP MSS | IPv6 TCP MSS |
-| --- | --- | --- |
-| bgp.tools、自宅回線（OCN） | 1408バイト | 1428バイト |
-| bgp.tools、セルラー（SoftBank） | 1398バイト | 1378バイト |
-| bgp.tools、自宅回線（OCN）、Windows | 1420バイト | 1440バイト |
+注: iPhone の MSS は、Chrome extension on Windows の節にある同一回線の Windows の値より IPv4・IPv6 とも 12 バイト小さい値でした。ただしこれは bgp.tools の観測値の差で、LAN 上でキャプチャした SYN の広告値は iPhone・Windows とも IPv4 1460／IPv6 1440バイトでした。違うのは TCP オプションで、iPhone はタイムスタンプを積み（オプション総長 24バイト）、Windows は積みません（同 12バイト）。経路 MTU は両族とも 1500 で、IPv4 の観測値 1408 はトンネルによるクランプ（1420）に観測上の −12 が重なった値と読めます。
 
-注: 素の Safari で引き直した値も同じで、ブラウザによる差はありませんでした。
+#### Chrome extension on Windows（Chrome 拡張ブラウザ）
 
-注: iPhone の MSS は、同一回線の Windows より IPv4・IPv6 とも 12 バイト小さい値でした。ただしこれは bgp.tools の観測値の差で、LAN 上でキャプチャした SYN の広告値は iPhone・Windows とも IPv4 1460／IPv6 1440バイトでした。違うのは TCP オプションで、iPhone はタイムスタンプを積み（オプション総長 24バイト）、Windows は積みません（同 12バイト）。経路 MTU は両族とも 1500 で、IPv4 の観測値 1408 はトンネルによるクランプ（1420）に観測上の −12 が重なった値と読めます。
+取得: 2026年12月、ipinfo.io/json + v6.ipinfo.io/json（TCP MSS は bgp.tools）
+
+| IPv4 | IPv4 org | IPv6 | IPv6 org | フレッツIPoE | IPv4 TCP MSS | IPv6 TCP MSS |
+| --- | --- | --- | --- | --- | --- | --- |
+| — | AS4713 NTT DOCOMO BUSINESS,Inc. | 2400:4050:0000:0000:0000:0000:0000:0000 | AS4713 NTT DOCOMO BUSINESS,Inc. | 2400:4050::/30（東1416） | 1420バイト | 1440バイト |
+
+注: 出口は利用者の自宅回線そのもので、iPhone アプリ内ブラウザと同じ回線・同じ /30 です。ブラウザはログイン済みのプロファイルで開きます。IPv4 は自宅回線のアドレスのため伏せてあります。ブラウザの状態表示では「Chrome extension on Windows」と現れ、Edge と Chrome の区別は表示されません。可用性は送信元デバイスに縛られず、拡張がオンラインであれば他デバイス発のメッセージからも利用できました（2026年12月21日実測）。
+
+User-Agent:
+
+| User-Agent | `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36` |
+| --- | --- |
+
+注: TCP MSS にはタイムスタンプ分の縮小がありません。tls.peet.ws で観測された IP TTL は 113、TCP オプションは mss,nop,wscale,nop,nop,sackOK（タイムスタンプなし）で、Windows の SYN の形でした。この実測では User-Agent に Edge のトークンは現れず、サイト側からは通常のデスクトップ Chrome 閲覧に見えます。
 
 #### local\_cell / unknown（broker: proactivity）
 
