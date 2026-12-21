@@ -82,6 +82,7 @@ HTTP(S) の測定では、出口の事業者は宛先で分かれました。Clo
 Available browsers
 - cloud · Cloud browser
 - device · In-app browser on iPhone
+- device · Chrome extension on Windows
 Cloud browser environments: Environment 1, Environment 2.
 Every new cloud browser task names one of these environments.
 A device browser takes no environment.
