@@ -115,7 +115,7 @@ No tasks on this site yet.
 ├─ browser: "device"（iPhone アプリ内ブラウザ）
 │    → broker: user / route: node / egress_profile: （記録なし）
 ├─ browser: "device"（Chrome extension on Windows）
-│    → broker: user / route: （未確認）/ egress_profile: （記録なし）
+│    → broker: user / route: node / egress_profile: （記録なし）
 ├─ browser: "cloud", environment: "Environment 1"
 │    → broker: user / route: vmvm / egress_profile: default
 └─ browser: "cloud", environment: "Environment 2"
